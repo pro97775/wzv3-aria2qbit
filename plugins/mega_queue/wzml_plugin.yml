@@ -1,0 +1,50 @@
+name: mega_queue
+version: "1.0.0"
+author: custom
+description: Scrape MEGA links through SAMRA API and download queued files 1-by-1 with aria2
+license: MIT
+repository: https://github.com/SilentDemonSD/WZML-X
+tags: [mega, aria2, queue, download]
+min_bot_version: "3.1.10"
+entry: mega_queue.py
+commands:
+  - name: mega
+    handler: mega_command
+    description: "[MEGA links] Scrape and queue MEGA files for 1-by-1 aria2 download"
+    usage: "/mega <mega link(s)>"
+    aliases: [megadl]
+    access: authorized
+  - name: megaqueue
+    handler: megaqueue_command
+    description: Show MEGA queue, completed and failed items with retry controls
+    usage: "/megaqueue"
+    aliases: [megamenu]
+    access: authorized
+callbacks:
+  - pattern: "^megaq"
+    handler: mega_queue_callback
+    description: MEGA queue menu navigation, retry and close
+    access: authorized
+config_schema:
+  api_base:
+    type: string
+    default: "https://samra-mega-api.smpost-tempmail.workers.dev"
+    description: SAMRA MEGA API base URL
+  api_attempts:
+    type: integer
+    default: 3
+    min: 1
+    max: 10
+    description: Retries for MEGA API info requests
+  aria2_attempts:
+    type: integer
+    default: 4
+    min: 1
+    max: 10
+    description: aria2 download attempts per file
+  download_timeout:
+    type: integer
+    default: 1800
+    min: 60
+    max: 21600
+    description: Maximum seconds per aria2 attempt
