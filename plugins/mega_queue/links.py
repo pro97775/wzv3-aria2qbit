@@ -2,8 +2,7 @@ import asyncio
 import hashlib
 import json
 import re
-import secrets
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote
 
 DEFAULT_API_BASE = "https://samra-mega-api.smpost-tempmail.workers.dev"
 
@@ -70,21 +69,21 @@ def build_api_download_url(api_base, source_link, name):
     )
 
 
+def build_links_txt(files):
+    lines = []
+    seen = set()
+    for item in files or ():
+        url = str(item.get("download_url") or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        lines.append(url)
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
 def file_key(name, size):
     raw = f"{str(name or '').strip().lower()}|{int(size or 0)}"
     return hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()[:12]
-
-
-def source_key(link):
-    canonical = normalize_mega_url(link) or str(link or "").strip()
-    return hashlib.sha256(canonical.encode("utf-8", errors="ignore")).hexdigest()[:12]
-
-
-def with_cache_buster(url, attempt):
-    parts = urlsplit(url)
-    token = f"{int(attempt)}_{secrets.token_hex(4)}"
-    query = f"{parts.query}&_cb={token}" if parts.query else f"_cb={token}"
-    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
 def _as_int(value):
@@ -157,6 +156,9 @@ def normalize_api_payload(data, api_base, source_link):
     _collect_files(data, api_base, source_link, files)
     if not files:
         raise MegaApiError("No downloadable files found in MEGA API response")
+    files = [item for item in files if classify_media(item["name"]) == "video"]
+    if not files:
+        raise MegaApiError("No video files found in MEGA API response")
     unique = {}
     for item in files:
         unique[file_key(item["name"], item["size_bytes"])] = item
@@ -200,35 +202,6 @@ async def scrape_link(session, api_base, link, attempts=3, timeout=45):
             raise MegaApiError(f"Invalid JSON response: {body.strip()[:160]}") from exc
         return normalize_api_payload(data, base, link)
     raise MegaApiError(last_error)
-
-
-def safe_filename(name):
-    text = re.sub(r'[\x00-\x1f/\\:*?"<>|]+', " ", str(name or "file")).strip(" .")
-    if not text:
-        text = "file"
-    stem, dot, ext = text.rpartition(".")
-    if not dot:
-        stem, ext = text, ""
-    if len(ext) > 20:
-        stem, ext = text, ""
-    max_stem = max(1, 180 - len(ext))
-    stem = stem[:max_stem].rstrip(" .") or "file"
-    return f"{stem}.{ext}" if ext else stem
-
-
-def human_size(size):
-    try:
-        value = float(size or 0)
-    except (TypeError, ValueError):
-        value = 0.0
-    if value <= 0:
-        return "0B"
-    units = ("B", "KB", "MB", "GB", "TB", "PB")
-    idx = 0
-    while value >= 1024 and idx < len(units) - 1:
-        value /= 1024
-        idx += 1
-    return f"{value:.2f}{units[idx]}" if idx else f"{int(value)}B"
 
 
 _VIDEO_EXTS = {
