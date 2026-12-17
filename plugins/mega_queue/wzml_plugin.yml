@@ -1,7 +1,7 @@
 name: mega_queue
-version: "1.1.0"
+version: "1.2.0"
 author: custom
-description: Scrape video links from MEGA links through SAMRA API and send them in a TXT file
+description: Scrape video links from MEGA links through MEGA Link Indexer and send them in a TXT file
 license: MIT
 repository: https://github.com/SilentDemonSD/WZML-X
 tags: [mega, api, txt]
@@ -17,8 +17,8 @@ commands:
 config_schema:
   api_base:
     type: string
-    default: "https://samra-mega-api.smpost-tempmail.workers.dev"
-    description: SAMRA MEGA API base URL
+    default: "https://1-mega.izaz.workers.dev"
+    description: MEGA Link Indexer worker base URL
   api_attempts:
     type: integer
     default: 3

@@ -25,6 +25,11 @@ DEFAULT_SETTINGS = {
     "api_attempts": 3,
 }
 
+_LEGACY_API_BASES = {
+    "https://samra-mega-api.smpost-tempmail.workers.dev",
+    "https://mega-api-worker.krishnalucky193.workers.dev",
+}
+
 
 def normalize_settings(config):
     merged = dict(DEFAULT_SETTINGS)
@@ -32,7 +37,10 @@ def normalize_settings(config):
         for key in DEFAULT_SETTINGS:
             if config.get(key) is not None:
                 merged[key] = config[key]
-    merged["api_base"] = str(merged.get("api_base") or DEFAULT_API_BASE).rstrip("/")
+    api_base = str(merged.get("api_base") or DEFAULT_API_BASE).rstrip("/")
+    if api_base in _LEGACY_API_BASES:
+        api_base = DEFAULT_API_BASE
+    merged["api_base"] = api_base
     try:
         merged["api_attempts"] = max(1, int(merged.get("api_attempts") or 3))
     except (TypeError, ValueError):
@@ -113,7 +121,7 @@ async def mega_command(_, message):
 
     status = await send_message(
         message,
-        f"🔍 <b>Scraping {len(links)} MEGA link(s) for video files through SAMRA API…</b>",
+        f"🔍 <b>Scraping {len(links)} MEGA link(s) for video files through MEGA Indexer API…</b>",
     )
     settings = _effective_settings()
     try:
