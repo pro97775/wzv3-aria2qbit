@@ -69,3 +69,16 @@ def ffmpeg_layout():
     """(taskset core list, -threads value) for FFmpeg, per Config.FFMPEG_CORES."""
     picked = ffmpeg_cpus()
     return ",".join(str(i) for i in picked), len(picked)
+
+
+def service_cores():
+    """Core list for background services: whatever FFmpeg was not given.
+
+    Empty means "do not pin" — either FFmpeg holds every CPU or the box has
+    too few cores for a split to be worth it.
+    """
+    cpus = allowed_cpus()
+    if len(cpus) <= 2:
+        return ""
+    taken = set(ffmpeg_cpus())
+    return ",".join(str(i) for i in cpus if i not in taken)

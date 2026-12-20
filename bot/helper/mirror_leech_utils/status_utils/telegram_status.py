@@ -7,7 +7,7 @@ from ...ext_utils.status_utils import (
 
 
 class TelegramStatus:
-    def __init__(self, listener, obj, gid, status, hyper):
+    def __init__(self, listener, obj, gid, status, hyper=""):
         self.listener = listener
         self._obj = obj
         self._size = self.listener.size

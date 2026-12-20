@@ -1,4 +1,4 @@
-from asyncio import sleep
+from asyncio import ensure_future, gather, sleep
 from logging import getLogger
 from os import path as ospath, walk
 from re import match as re_match, sub as re_sub
@@ -6,10 +6,9 @@ from time import time
 
 from aioshutil import rmtree
 from natsort import natsorted
-from PIL import Image
 from pyrogram import StopTransmission
 from pyrogram.enums import ChatType
-from pyrogram.errors import FloodWait, PhotoInvalidDimensions, RPCError
+from pyrogram.errors import FloodWait, RPCError
 
 try:
     from pyrogram.errors import FloodPremiumWait
@@ -31,20 +30,14 @@ from pyrogram.types import (
 
 from ....core.config_manager import Config
 from ....core.tg_client import TgClient
-from ...ext_utils.bot_utils import parse_dest, sync_to_async
+from ...ext_utils.bot_utils import sync_to_async
 from ...ext_utils.files_utils import get_base_name, is_archive
-from ...ext_utils.media_utils import (
-    get_audio_thumbnail,
-    get_document_type,
-    get_md5_hash,
-    get_media_info,
-    get_multiple_frames_thumbnail,
-    get_video_thumbnail,
-)
 from ...ext_utils.status_utils import get_readable_file_size, get_readable_time
-from ...ext_utils.tmdb_utils import get_auto_thumbnail
+
+from ...ext_utils.media_utils import get_md5_hash, get_media_info
 from ...telegram_helper.message_utils import delete_message
 from ...telegram_helper.tg_copy import call_with_flood_retry as _call_with_flood_retry
+from ...ext_utils.tg_upload_utils import TgUpload
 
 LOGGER = getLogger(__name__)
 
@@ -71,7 +64,7 @@ class TelegramUploader:
         self._is_private = False
         self._sent_msg = None
         self._user_session = self._listener.transmission_mode in ("user", "both")
-        self._file_progress = {}
+        self._hu: TgUpload | None = None
         self._error = ""
         self._upload_seq = []
         self._msg_to_seq = {}
@@ -467,6 +460,7 @@ class TelegramUploader:
         res = await self._msg_to_reply()
         if not res:
             return
+        upload_tasks = []
         seq_idx = 0
         for dirpath, _, files in natsorted(await sync_to_async(walk, self._path)):
             if dirpath.strip().endswith("/yt-dlp-thumb"):
@@ -512,9 +506,13 @@ class TelegramUploader:
                         self._user_session = True
                     self._last_msg_in_group = False
                     self._upload_seq.append(None)
-                    await self._upload_file_task(
-                        file_, f_path, dirpath, self._user_session, seq_idx
+                    task = ensure_future(
+                        self._upload_file_task(
+                            file_, f_path, dirpath, self._user_session, seq_idx
+                        )
                     )
+                    upload_tasks.append(task)
+                    await task
                     seq_idx += 1
                     if self._listener.is_cancelled:
                         return
@@ -524,6 +522,12 @@ class TelegramUploader:
                     self._corrupted += 1
                     if self._listener.is_cancelled:
                         return
+        if upload_tasks:
+            results = await gather(*upload_tasks, return_exceptions=True)
+            for r in results:
+                if isinstance(r, Exception):
+                    LOGGER.error(f"Upload task error: {r}")
+            await sleep(1)
         for key, value in list(self._media_dict.items()):
             for subkey, msgs in list(value.items()):
                 if len(msgs) > 1:
@@ -557,225 +561,6 @@ class TelegramUploader:
         )
         return
 
-    async def _progress(self, current, total, file_path):
-        if self._listener.is_cancelled:
-            raise StopTransmission()
-        self._file_progress[file_path] = current
-        self._processed_bytes = sum(self._file_progress.values())
-
-    async def _send_with_retry(self, send_func, **kwargs):
-        while True:
-            try:
-                return await send_func(**kwargs)
-            except (FloodWait, FloodPremiumWait) as f:
-                LOGGER.warning(f"Upload flood {f.value}s, retrying")
-                await sleep(f.value + 1)
-
-    async def _try_send(self, key, client, kwargs):
-        try:
-            if key == "videos":
-                return await self._send_with_retry(client.send_video, **kwargs)
-            elif key == "audios":
-                return await self._send_with_retry(client.send_audio, **kwargs)
-            elif key == "photos":
-                return await self._send_with_retry(client.send_photo, **kwargs)
-            else:
-                return await self._send_with_retry(client.send_document, **kwargs)
-        except PhotoInvalidDimensions:
-            kwargs.pop("thumb", None)
-            kwargs.pop("video_cover", None)
-            if key == "videos":
-                return await self._send_with_retry(client.send_video, **kwargs)
-            elif key == "audios":
-                return await self._send_with_retry(client.send_audio, **kwargs)
-            elif key == "photos":
-                return await self._send_with_retry(client.send_photo, **kwargs)
-            else:
-                return await self._send_with_retry(client.send_document, **kwargs)
-
-    async def _send_media(
-        self,
-        file_path,
-        key,
-        thumb,
-        cap_mono,
-        chat_id,
-        reply_msg_id,
-        thread_id=None,
-        duration=0,
-        width=0,
-        height=0,
-        artist="",
-        title="",
-        user_session=False,
-    ):
-        client = (
-            TgClient.user if user_session and TgClient.user else self._listener.client
-        )
-        kwargs = {
-            "chat_id": chat_id,
-            "disable_notification": True,
-            "progress": self._progress,
-            "progress_args": (file_path,),
-        }
-        if cap_mono:
-            kwargs["caption"] = cap_mono
-        if reply_msg_id:
-            kwargs["reply_parameters"] = ReplyParameters(message_id=reply_msg_id)
-        elif thread_id:
-            kwargs["message_thread_id"] = thread_id
-
-        if key == "videos":
-            if thumb:
-                kwargs["thumb"] = thumb
-                kwargs["video_cover"] = thumb
-            if duration:
-                kwargs["duration"] = duration
-            if width:
-                kwargs["width"] = width
-            if height:
-                kwargs["height"] = height
-        elif key == "audios":
-            if thumb:
-                kwargs["thumb"] = thumb
-            if duration:
-                kwargs["duration"] = duration
-            if artist:
-                kwargs["performer"] = artist
-            if title:
-                kwargs["title"] = title
-        else:
-            if thumb:
-                kwargs["thumb"] = thumb
-
-        if key == "videos":
-            kwargs["video"] = file_path
-        elif key == "audios":
-            kwargs["audio"] = file_path
-        elif key == "photos":
-            kwargs["photo"] = file_path
-        else:
-            kwargs["document"] = file_path
-
-        return await self._try_send(key, client, kwargs)
-
-    async def _send_file(
-        self,
-        file_path,
-        cap_mono,
-        reply_target,
-        reply_msg_id,
-        force_document=False,
-        user_thumb=None,
-        user_session=False,
-    ):
-        up_file = ospath.basename(file_path)
-        is_video, is_audio, is_image = await get_document_type(file_path)
-
-        thumb = user_thumb if user_thumb and user_thumb != "none" else None
-        generated_thumb = None
-
-        if not is_image and thumb is None:
-            file_name = ospath.splitext(up_file)[0]
-            thumb_path = f"{self._path}/yt-dlp-thumb/{file_name}.jpg"
-            if await aiopath.isfile(thumb_path):
-                thumb = thumb_path
-            elif await aiopath.isfile(thumb_path.replace("/yt-dlp-thumb", "")):
-                thumb = thumb_path.replace("/yt-dlp-thumb", "")
-            elif is_audio and not is_video:
-                generated_thumb = thumb = await get_audio_thumbnail(file_path)
-
-        if not is_image and thumb is None and user_thumb is None:
-            user_dict = self._listener.user_dict
-            if user_dict.get("AUTO_THUMBNAIL") or (
-                "AUTO_THUMBNAIL" not in user_dict and Config.AUTO_THUMBNAIL
-            ):
-                try:
-                    generated_thumb = thumb = await get_auto_thumbnail(
-                        up_file or self._listener.name,
-                        force_document or self._listener.as_doc,
-                    )
-                except Exception as e:
-                    LOGGER.warning(f"Auto thumbnail failed: {e}")
-
-        duration = 0
-        width = 480
-        height = 320
-        artist = ""
-        title = ""
-
-        if (
-            force_document
-            or self._listener.as_doc
-            or (not is_video and not is_audio and not is_image)
-        ):
-            key = "documents"
-            if is_video and thumb is None:
-                generated_thumb = thumb = await get_video_thumbnail(file_path, None)
-        elif is_video:
-            key = "videos"
-            duration = (await get_media_info(file_path))[0]
-            if thumb is None and self._listener.thumbnail_layout:
-                generated_thumb = thumb = await get_multiple_frames_thumbnail(
-                    file_path,
-                    self._listener.thumbnail_layout,
-                    self._listener.screen_shots,
-                )
-            if thumb is None:
-                generated_thumb = thumb = await get_video_thumbnail(file_path, duration)
-            if thumb is not None and thumb != "none":
-                with Image.open(thumb) as img:
-                    width, height = img.size
-        elif is_audio:
-            key = "audios"
-            duration, artist, title = await get_media_info(file_path)
-        else:
-            key = "photos"
-
-        if thumb == "none":
-            thumb = None
-            generated_thumb = None
-
-        if self._listener.up_dest:
-            upload_chat_id = self._listener.up_dest
-            thread_id = self._listener.chat_thread_id
-        elif Config.LEECH_LOG_CHAT:
-            upload_chat_id, thread_id = parse_dest(Config.LEECH_LOG_CHAT)
-        else:
-            upload_chat_id, thread_id = reply_target.chat.id, None
-
-        direct_rply = reply_msg_id if upload_chat_id == reply_target.chat.id else None
-        try:
-            sent = await self._send_media(
-                file_path,
-                key,
-                thumb,
-                cap_mono,
-                upload_chat_id,
-                direct_rply,
-                thread_id,
-                duration=duration,
-                width=width,
-                height=height,
-                artist=artist,
-                title=title,
-                user_session=user_session,
-            )
-            LOGGER.info(f"Uploaded {up_file}")
-            return sent
-        except StopTransmission:
-            LOGGER.warning(f"Upload cancelled {up_file}")
-            raise
-        except Exception as e:
-            LOGGER.error(f"Upload fail {up_file}: {type(e).__name__}: {e}")
-            raise
-        finally:
-            if generated_thumb and await aiopath.exists(generated_thumb):
-                try:
-                    await remove(generated_thumb)
-                except Exception:
-                    pass
-
     async def _upload_file(
         self, cap_mono, o_path, file_, seq_idx, force_document=False, user_session=False
     ):
@@ -801,7 +586,10 @@ class TelegramUploader:
             self._thumb = None
         self._is_corrupted = False
         try:
-            sent_msg = await self._send_file(
+            if self._hu is None:
+                self._hu = TgUpload(self)
+
+            sent_msg = await self._hu.upload(
                 file_path=o_path,
                 cap_mono=cap_mono,
                 reply_target=self._sent_msg,

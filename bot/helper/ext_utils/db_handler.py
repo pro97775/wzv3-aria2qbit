@@ -1,4 +1,5 @@
 from importlib import import_module
+from time import time
 from uuid import uuid4
 
 from aiofiles import open as aiopen
@@ -16,6 +17,11 @@ def _bot_id():
     if TgClient.ID:
         return str(TgClient.ID)
     return Config.BOT_TOKEN.split(":", 1)[0]
+
+
+def _expired(doc):
+    exp = doc.get("exp")
+    return bool(exp) and time() >= exp
 
 
 def _part():
@@ -43,11 +49,19 @@ class DbManager:
             )
             self.db = self._conn.wzmlx
             self._return = False
+            await self._index_streams()
         except PyMongoError as e:
             LOGGER.error(f"Error in DB connection: {e}")
             self.db = None
             self._return = True
             self._conn = None
+
+    async def _index_streams(self):
+        try:
+            await self.db.streams[_part()].create_index([("cid", 1), ("mid", 1)])
+            await self.db.playlists[_part()].create_index([("items", 1)])
+        except PyMongoError as e:
+            LOGGER.warning(f"Could not index stream collections: {e}")
 
     async def disconnect(self):
         self._return = True
@@ -216,6 +230,170 @@ class DbManager:
             {"link": link},
             {"$set": {"dump_msg_id": dump_msg_id, "dump_chat": dump_chat}},
         )
+
+    async def add_stream(
+        self, token, chat_id, msg_id, poster=None, exp=None, pl=None, pi=0
+    ):
+        if self._return:
+            return
+        doc = {"cid": int(chat_id), "mid": int(msg_id)}
+        if isinstance(poster, str):
+            doc["purl"] = poster
+        elif poster:
+            doc["pcid"] = int(poster[0])
+            doc["pmid"] = int(poster[1])
+        if exp:
+            doc["exp"] = int(exp)
+        if pl:
+            doc["pl"] = pl
+            doc["pi"] = int(pi)
+        await self.db.streams[_part()].update_one(
+            {"_id": token},
+            {"$set": doc},
+            upsert=True,
+        )
+
+    async def get_stream_art(self, token):
+        if self._return:
+            return None
+        doc = await self.db.streams[_part()].find_one({"_id": token})
+        if not doc:
+            return None
+        if _expired(doc):
+            await self.rm_stream(token)
+            return None
+        if doc.get("purl"):
+            return ("url", doc["purl"])
+        if doc.get("pcid") and doc.get("pmid"):
+            return ("tg", (doc["pcid"], doc["pmid"]))
+        return None
+
+    async def get_stream_nav(self, token):
+        if self._return:
+            return None
+        doc = await self.db.streams[_part()].find_one({"_id": token})
+        if doc and _expired(doc):
+            await self.rm_stream(token)
+            return None
+        if doc and doc.get("pl"):
+            return (doc["pl"], int(doc.get("pi") or 0))
+        owner = await self.db.playlists[_part()].find_one({"items": token})
+        if not owner:
+            return None
+        if _expired(owner):
+            await self.rm_playlist(owner["_id"], owner.get("items") or [])
+            return None
+        items = owner.get("items") or []
+        return (owner["_id"], items.index(token) if token in items else 0)
+
+    async def find_stream(self, chat_id, msg_id):
+        if self._return:
+            return None
+        doc = await self.db.streams[_part()].find_one(
+            {
+                "cid": int(chat_id),
+                "mid": int(msg_id),
+                "exp": {"$exists": False},
+                "pl": {"$exists": False},
+                "purl": {"$exists": False},
+                "pcid": {"$exists": False},
+            }
+        )
+        return doc["_id"] if doc else None
+
+    async def get_stream(self, token):
+        if self._return:
+            return None
+        doc = await self.db.streams[_part()].find_one({"_id": token})
+        if not doc:
+            return None
+        if _expired(doc):
+            await self.rm_stream(token)
+            return None
+        return (doc["cid"], doc["mid"], doc.get("exp"))
+
+    async def get_streams(self, tokens):
+        if self._return:
+            return {}
+        tokens = [t for t in tokens if t]
+        if not tokens:
+            return {}
+        out = {}
+        stale = []
+        cursor = self.db.streams[_part()].find({"_id": {"$in": tokens}})
+        async for doc in cursor:
+            if _expired(doc):
+                stale.append(doc["_id"])
+                continue
+            out[doc["_id"]] = (doc["cid"], doc["mid"])
+        for token in stale:
+            await self.rm_stream(token)
+        return out
+
+    async def rm_stream(self, token):
+        if self._return:
+            return
+        await self.db.streams[_part()].delete_one({"_id": token})
+
+    async def add_playlist(
+        self,
+        token,
+        name,
+        items,
+        poster=None,
+        exp=None,
+        merged=False,
+        durs=None,
+        trims=None,
+    ):
+        if self._return:
+            return
+        doc = {"name": name or "", "items": list(items)}
+        doc["merged"] = bool(merged)
+        doc["durs"] = [int(one or 0) for one in (durs or [])]
+        doc["trims"] = [int(one or 0) for one in (trims or [])]
+        doc["purl"] = poster if isinstance(poster, str) else None
+        doc["pcid"] = int(poster[0]) if poster and not isinstance(poster, str) else None
+        doc["pmid"] = int(poster[1]) if poster and not isinstance(poster, str) else None
+        if exp:
+            doc["exp"] = int(exp)
+        await self.db.playlists[_part()].update_one(
+            {"_id": token},
+            {"$set": doc},
+            upsert=True,
+        )
+
+    async def get_playlist(self, token):
+        if self._return:
+            return None
+        doc = await self.db.playlists[_part()].find_one({"_id": token})
+        if not doc:
+            return None
+        if _expired(doc):
+            await self.rm_playlist(token, doc.get("items") or [])
+            return None
+        return {
+            "name": doc.get("name") or "",
+            "items": doc.get("items") or [],
+            "purl": doc.get("purl"),
+            "pcid": doc.get("pcid"),
+            "pmid": doc.get("pmid"),
+            "merged": bool(doc.get("merged")),
+            "durs": doc.get("durs") or [],
+            "trims": doc.get("trims") or [],
+        }
+
+    async def rm_playlist(self, token, items=None):
+        if self._return:
+            return
+        if items is None:
+            doc = await self.db.playlists[_part()].find_one(
+                {"_id": token}, {"items": 1}
+            )
+            items = (doc or {}).get("items") or []
+        if items:
+            await self.db.streams[_part()].delete_many({"_id": {"$in": list(items)}})
+        await self.db.playlists[_part()].delete_one({"_id": token})
 
     async def save_plugin(self, name, state):
         if self._return:

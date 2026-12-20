@@ -15,6 +15,7 @@ class Config:
     BOT_TOKEN = ""
     HELPER_TOKENS = ""
     HELPER_STRINGS = ""
+    STREAM_TOKENS = ""
     HELPER_BOT_PROXIES = ""
     HELPER_USER_PROXIES = ""
     BOT_MAX_TASKS = 0
@@ -36,6 +37,7 @@ class Config:
     DISABLE_SEEDR = True
     DISABLE_RSS = False
     DISABLE_SEARCH = False
+    DISABLE_STREAM = False
     DISABLE_YTDLP = False
     PLUGIN_INDEXES = []
     EQUAL_SPLITS = False
@@ -99,12 +101,16 @@ class Config:
     LEECH_FONT = ""
     LEECH_SPLIT_SIZE = 2097152000
     MEDIA_GROUP = False
-    USE_HYPER = False
+    USE_HYPER = True
     HYPER_THREADS = 0
     HYPER_PIPELINE = 4
     HYPER_CHUNK = 512 * 1024
     MEM_BUDGET = 0
     MEM_DEEP_STATS = False
+    STREAM_PIPELINE = 8
+    STREAM_CHUNK = 1048576
+    STREAM_PER_CLIENT = 6
+    STREAM_GATE = 96
     FFMPEG_CORES = "auto"
     THROTTLE_SERVICES = "auto"
     NAME_SWAP = ""

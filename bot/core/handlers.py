@@ -298,6 +298,13 @@ async def add_handlers():
     )
     TgClient.bot.add_handler(
         MessageHandler(
+            stream_links,
+            filters=command(BotCommands.StreamCommand, case_sensitive=True)
+            & CustomFilters.authorized,
+        )
+    )
+    TgClient.bot.add_handler(
+        MessageHandler(
             picture_add,
             filters=command(BotCommands.AddImageCommand, case_sensitive=True)
             & CustomFilters.authorized,
@@ -417,6 +424,14 @@ async def add_handlers():
                 "SeedrLink",
                 "[magnet] Get direct Seedr HTTP download links",
                 9,
+            )
+
+        if not Config.DISABLE_STREAM:
+            BOT_COMMANDS = insert_at(
+                BOT_COMMANDS,
+                "Stream",
+                "[link/file] Stream or get playlist download links",
+                10,
             )
 
         if Config.LOGIN_PASS:
